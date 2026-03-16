@@ -7,6 +7,7 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.Timestamp;
@@ -19,84 +20,103 @@ import com.alibaba.fastjson.JSONObject;
 import com.jesper.seckill.bean.User;
 
 public class UserUtil {
-	
-	private static void createUser(int count) throws Exception{
-		List<User> users = new ArrayList<User>(count);
-		//生成用户
-		for(int i=0;i<count;i++) {
+
+	private static final String LOGIN_URL = "http://localhost:8080/login/do_login";
+	private static final String TOKEN_FILE = "tokens.txt";
+	private static final String DEFAULT_PASSWORD = "123456";
+	private static final String DEFAULT_SALT = "1a2b3c";
+	private static final int BATCH_SIZE = 500;
+
+	private static List<User> generateUsers(int count) {
+		List<User> users = new ArrayList<>(count);
+		for (int i = 0; i < count; i++) {
 			User user = new User();
-			user.setId(13000000000L+i);
+			user.setId(13000000000L + i);
 			user.setLoginCount(1);
-			user.setNickname("user"+i);
+			user.setNickname("user" + i);
 			user.setRegisterDate(new Date());
-			user.setSalt("1a2b3c");
-			user.setPassword(MD5Util.inputPassToDbPass("123456", user.getSalt()));
+			user.setSalt(DEFAULT_SALT);
+			user.setPassword(MD5Util.inputPassToDbPass(DEFAULT_PASSWORD, user.getSalt()));
 			users.add(user);
 		}
 		System.out.println("create user");
-//		//插入数据库
-		Connection conn = DBUtil.getConn();
-		String sql = "insert into sk_user(login_count, nickname, register_date, salt, password, id)values(?,?,?,?,?,?)";
-		PreparedStatement pstmt = conn.prepareStatement(sql);
-		for(int i=0;i<users.size();i++) {
-			User user = users.get(i);
-			pstmt.setInt(1, user.getLoginCount());
-			pstmt.setString(2, user.getNickname());
-			pstmt.setTimestamp(3, new Timestamp(user.getRegisterDate().getTime()));
-			pstmt.setString(4, user.getSalt());
-			pstmt.setString(5, user.getPassword());
-			pstmt.setLong(6, user.getId());
-			pstmt.addBatch();
+		return users;
+	}
+
+	private static void insertToDb(List<User> users) throws Exception {
+		String sql = "insert into sk_user(login_count, nickname, register_date, salt, password, id) values(?,?,?,?,?,?)";
+		try (Connection conn = DBUtil.getConn();
+			 PreparedStatement pstmt = conn.prepareStatement(sql)) {
+			for (int i = 0; i < users.size(); i++) {
+				User user = users.get(i);
+				pstmt.setInt(1, user.getLoginCount());
+				pstmt.setString(2, user.getNickname());
+				pstmt.setTimestamp(3, new Timestamp(user.getRegisterDate().getTime()));
+				pstmt.setString(4, user.getSalt());
+				pstmt.setString(5, user.getPassword());
+				pstmt.setLong(6, user.getId());
+				pstmt.addBatch();
+				if ((i + 1) % BATCH_SIZE == 0) {
+					pstmt.executeBatch();
+				}
+			}
+			pstmt.executeBatch();
 		}
-		pstmt.executeBatch();
-		pstmt.close();
-		conn.close();
 		System.out.println("insert to db");
-		//登录，生成token
-		String urlString = "http://localhost:8080/login/do_login";
-		File file = new File("D:/tokens.txt");
-		if(file.exists()) {
-			file.delete();
-		}
-		RandomAccessFile raf = new RandomAccessFile(file, "rw");
-		file.createNewFile();
-		raf.seek(0);
-		for(int i=0;i<users.size();i++) {
-			User user = users.get(i);
-			URL url = new URL(urlString);
-			HttpURLConnection co = (HttpURLConnection)url.openConnection();
+	}
+
+	private static String doLogin(User user) throws Exception {
+		URL url = new URL(LOGIN_URL);
+		HttpURLConnection co = (HttpURLConnection) url.openConnection();
+		try {
 			co.setRequestMethod("POST");
 			co.setDoOutput(true);
-			OutputStream out = co.getOutputStream();
-			String params = "mobile="+user.getId()+"&password="+MD5Util.inputPassToFormPass("123456");
-			out.write(params.getBytes());
-			out.flush();
-			InputStream inputStream = co.getInputStream();
-			ByteArrayOutputStream bout = new ByteArrayOutputStream();
-			byte buff[] = new byte[1024];
-			int len = 0;
-			while((len = inputStream.read(buff)) >= 0) {
-				bout.write(buff, 0 ,len);
+			String params = "mobile=" + user.getId() + "&password=" + MD5Util.inputPassToFormPass(DEFAULT_PASSWORD);
+			try (OutputStream out = co.getOutputStream()) {
+				out.write(params.getBytes(StandardCharsets.UTF_8));
+				out.flush();
 			}
-			inputStream.close();
-			bout.close();
-			String response = new String(bout.toByteArray());
-			JSONObject jo = JSON.parseObject(response);
-			String token = jo.getString("data");
-			System.out.println("create token : " + user.getId());
-			
-			String row = user.getId()+","+token;
-			raf.seek(raf.length());
-			raf.write(row.getBytes());
-			raf.write("\r\n".getBytes());
-			System.out.println("write to file : " + user.getId());
+			try (InputStream inputStream = co.getInputStream();
+				 ByteArrayOutputStream bout = new ByteArrayOutputStream()) {
+				byte[] buff = new byte[1024];
+				int len;
+				while ((len = inputStream.read(buff)) >= 0) {
+					bout.write(buff, 0, len);
+				}
+				String response = bout.toString(StandardCharsets.UTF_8.name());
+				JSONObject jo = JSON.parseObject(response);
+				return jo.getString("data");
+			}
+		} finally {
+			co.disconnect();
 		}
-		raf.close();
-		
+	}
+
+	private static void generateTokens(List<User> users) throws Exception {
+		File file = new File(TOKEN_FILE);
+		if (file.exists()) {
+			file.delete();
+		}
+		try (RandomAccessFile raf = new RandomAccessFile(file, "rw")) {
+			for (User user : users) {
+				String token = doLogin(user);
+				System.out.println("create token : " + user.getId());
+				String row = user.getId() + "," + token + "\r\n";
+				raf.seek(raf.length());
+				raf.write(row.getBytes(StandardCharsets.UTF_8));
+				System.out.println("write to file : " + user.getId());
+			}
+		}
+	}
+
+	private static void createUser(int count) throws Exception {
+		List<User> users = generateUsers(count);
+		insertToDb(users);
+		generateTokens(users);
 		System.out.println("over");
 	}
-	
-	public static void main(String[] args)throws Exception {
+
+	public static void main(String[] args) throws Exception {
 		createUser(5000);
 	}
 }
