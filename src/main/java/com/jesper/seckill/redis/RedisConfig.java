@@ -4,18 +4,27 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 /**
- * 读取配置文件的redis信息
+ * Redis 配置类
+ * 通过 @ConfigurationProperties 注解从 application.properties 中读取以 "redis" 为前缀的配置项，
+ * 自动映射为对应的字段，供 RedisPoolFactory 等组件使用以创建 Redis 连接池。
  */
 
-@Component
-@ConfigurationProperties(prefix = "redis")
+@Component  // 将该类注册为 Spring 容器中的 Bean
+@ConfigurationProperties(prefix = "redis")  // 绑定配置文件中 redis.* 前缀的属性
 public class RedisConfig {
+    /** Redis 服务器主机地址 */
     private String host;
+    /** Redis 服务器端口号 */
     private int port;
+    /** 连接超时时间（秒） */
     private int timeout;
+    /** Redis 连接密码 */
     private String password;
+    /** 连接池最大连接数 */
     private int poolMaxTotal;
+    /** 连接池最大空闲连接数 */
     private int poolMaxIdle;
+    /** 连接池获取连接的最大等待时间（秒） */
     private int poolMaxWait;
 
     public String getHost() {
